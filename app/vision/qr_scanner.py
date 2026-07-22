@@ -11,6 +11,20 @@ from app.config import settings
 log = logging.getLogger("qr")
 
 
+def read_tray_code(station: str) -> str:
+    """Đọc MÃ KHAY vật lý ở vùng nạp (đầu quy trình) → dùng để bind-tray.
+
+    DRY_RUN / chưa gắn scanner → trả settings.MOCK_TRAY_CODE (phải là Tray đã đăng ký trên BE).
+    """
+    if settings.DRY_RUN or not settings.QR_VERIFY_ENABLED:
+        code = settings.MOCK_TRAY_CODE
+        log.info("[%s] (dry) đọc mã khay = %r", station, code)
+        return code
+    code = _read_qr(station)          # camera vùng nạp decode QR/dotcode trên khay
+    log.info("[%s] đọc mã khay = %r", station, code)
+    return code
+
+
 def verify_dish(station: str, expected: str) -> bool:
     """True nếu QR chén ở trạm `station` khớp món `expected`."""
     if settings.DRY_RUN or not settings.QR_VERIFY_ENABLED:

@@ -45,6 +45,27 @@ def _pull_one() -> dict | None:
     return None
 
 
+def bind_tray(job_id: str, tray_code: str) -> str | None:
+    """POST bind-tray: gán khay VẬT LÝ (edge quét được) vào job. Trả trayId (str) hoặc None."""
+    base = _api_base()
+    if not base or not job_id:
+        return None
+    try:
+        r = requests.post(
+            f"{base}/api/robot/serving-jobs/{job_id}/bind-tray",
+            headers={"Authorization": f"Bearer {settings.BACKEND_TOKEN}"},
+            json={"trayCode": tray_code},
+            timeout=10,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.error("bind-tray request lỗi: %s", e)
+        return None
+    if r.status_code == 200:
+        return ((r.json().get("value") or {}).get("trayId"))
+    log.warning("bind-tray HTTP %s: %s", r.status_code, r.text[:200])
+    return None
+
+
 async def drain() -> None:
     """Kéo liên tục tới khi 204, submit từng job vào orchestrator."""
     async with _lock:

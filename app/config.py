@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     YOLO_MODEL_PATH: str = "models/food_v1.pt"
     QR_VERIFY_ENABLED: bool = True
 
+    # Option B: đầu quy trình, edge QUÉT mã khay vật lý rồi gọi bind-tray.
+    # DRY_RUN (không camera) -> trả mã này (phải là 1 Tray ĐÃ đăng ký trên BE, vd "MINH001").
+    MOCK_TRAY_CODE: str = ""
+
     # --- Camera (webcam HIKVISION đọc dotcode/QR nắp hộp) ---
     CAM_BACKEND: str = "msmf"      # msmf (HIKVISION 720p OK) | dshow | any
     CAM_INTAKE_INDEX: int = 1      # webcam top-down đọc nắp hộp (chạy test_camera.py --list để biết index)

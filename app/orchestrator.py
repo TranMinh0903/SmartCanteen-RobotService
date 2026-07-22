@@ -9,7 +9,7 @@ import logging
 from app.config import settings
 from app.schemas import ServingJob, StatusUpdate, JobState
 from app.robot.fleet import fleet
-from app.vision.qr_scanner import verify_dish
+from app.vision.qr_scanner import verify_dish, read_tray_code
 
 log = logging.getLogger("orchestrator")
 
@@ -57,6 +57,11 @@ class Orchestrator:
         log.info("▶️ bắt đầu xử lý %s (demo=%s)", job.orderId, settings.FIRST_TEST_DEMO_MOVE)
         await self._emit(job, JobState.DISPATCHED)
         log.info("   đã emit DISPATCHED")
+
+        # ===== KHAY (Option B): job MỚI chưa có khay -> QUÉT mã khay vật lý -> bind vào job.
+        #        Requeue (job.trayId có sẵn) -> SKIP (đồ đã gắp còn trên khay cũ). =====
+        if not job.trayId:
+            await self._bind_physical_tray(job)
 
         # ===== TEST ĐẦU: chỉ làm 1 cú MOVE AN TOÀN trên 1 trạm (chứng minh BE->robot) =====
         if settings.FIRST_TEST_DEMO_MOVE:
@@ -113,6 +118,22 @@ class Orchestrator:
             served += 1
 
         log.info("✅ %s xong (tray %s) — %d/%d món", job.orderId, job.trayId, served, len(job.items))
+
+    async def _bind_physical_tray(self, job: ServingJob) -> None:
+        """QUÉT mã khay vật lý ở vùng nạp -> gọi BE bind-tray -> job.trayId = khay thật.
+        Không đọc được mã -> chạy tiếp không khay (staff xử lý pickup). Bind lỗi -> FAILED.
+        """
+        tray_code = await asyncio.to_thread(read_tray_code, settings.DEMO_STATION)
+        if not tray_code:
+            log.warning("   ⚠️  không đọc được mã khay -> %s chạy KHÔNG khay (bind-tray bỏ qua)", job.orderId)
+            return
+        from app.puller import bind_tray                     # lazy: tránh vòng import
+        tray_id = await asyncio.to_thread(bind_tray, job.jobId, tray_code)
+        if not tray_id:
+            raise StationError(f"bind khay '{tray_code}' thất bại (khay bận/không tồn tại?)",
+                               settings.DEMO_STATION)
+        job.trayId = tray_id
+        log.info("   🗄️  bind khay %s (%s) vào %s", tray_code, tray_id, job.orderId)
 
     async def _emit(self, job: ServingJob, state: JobState, **kw) -> None:
         if self._report:
