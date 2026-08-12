@@ -1,7 +1,7 @@
-"""HYBRID PULL: kéo job từ BE qua REST `POST /api/robot/serving-jobs/next`.
+"""PULL-ON-DEMAND: orchestrator tự kéo ĐÚNG 1 job khi nó RẢNH (tay+cam free).
 
-Kích hoạt bởi: (1) ping `JobAvailable` từ SignalR, (2) idle-poll định kỳ (lưới an toàn).
-Mỗi lần `drain()` kéo LIÊN TỤC tới khi BE trả 204 (hết việc), submit từng job vào orchestrator.
+Hàng đợi thật NẰM Ở BE (sống qua restart Edge); Edge giữ tối đa 1 job đang chạy → hết dồn RAM,
+hết job "mồ côi" khi Edge restart. Ping `JobAvailable` / idle-poll chỉ ĐÁNH THỨC orchestrator.
 """
 from __future__ import annotations
 import asyncio
@@ -13,7 +13,6 @@ from app.schemas import ServingJob
 from app.orchestrator import orchestrator
 
 log = logging.getLogger("puller")
-_lock = asyncio.Lock()          # tuần tự hoá drain (ping dồn không chạy chồng)
 
 
 def _api_base() -> str:
@@ -66,29 +65,27 @@ def bind_tray(job_id: str, tray_code: str) -> str | None:
     return None
 
 
-async def drain() -> None:
-    """Kéo liên tục tới khi 204, submit từng job vào orchestrator."""
-    async with _lock:
-        while True:
-            job_dict = await asyncio.to_thread(_pull_one)
-            if not job_dict:
-                return
-            try:
-                job = ServingJob(**job_dict)
-                log.info("📥 PULL order=%s job=%s tray=%s (%d món)",
-                         job.orderId, job.jobId, job.trayId, len(job.items))
-                await orchestrator.submit(job)
-            except Exception as e:  # noqa: BLE001
-                log.error("parse/submit job kéo về lỗi: %s | raw=%s", e, job_dict)
-                return
+def pull_one_job() -> ServingJob | None:
+    """Kéo ĐÚNG 1 job kế tiếp từ BE (hoặc None nếu 204/lỗi). Orchestrator gọi khi RẢNH.
+
+    Chạy blocking (requests) → orchestrator gọi qua asyncio.to_thread.
+    """
+    job_dict = _pull_one()
+    if not job_dict:
+        return None
+    try:
+        job = ServingJob(**job_dict)
+        log.info("📥 PULL order=%s job=%s tray=%s (%d món)",
+                 job.orderId, job.jobId, job.trayId, len(job.items))
+        return job
+    except Exception as e:  # noqa: BLE001
+        log.error("parse job kéo về lỗi: %s | raw=%s", e, job_dict)
+        return None
 
 
 async def idle_poll_loop(interval: float = 5.0) -> None:
-    """Lưới an toàn: định kỳ drain phòng lỡ miss ping."""
-    log.info("idle-poll mỗi %ss (lưới an toàn cho ping)", interval)
+    """Lưới an toàn: định kỳ ĐÁNH THỨC orchestrator (phòng lỡ miss ping). KHÔNG tự kéo/dồn RAM."""
+    log.info("idle-poll đánh thức mỗi %ss (lưới an toàn cho ping)", interval)
     while True:
         await asyncio.sleep(interval)
-        try:
-            await drain()
-        except Exception as e:  # noqa: BLE001
-            log.error("idle poll lỗi: %s", e)
+        orchestrator.notify_work_available()

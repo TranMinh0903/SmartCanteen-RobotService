@@ -80,6 +80,18 @@ def get_camera(index: int | None = None) -> Camera:
         return _cams[idx]
 
 
+def release_camera(index: int) -> None:
+    """Đóng + bỏ 1 camera khỏi registry.
+
+    QUAN TRỌNG khi DÒ index: giữ mở nhiều index (nhất là index ẢO mà MSMF vẫn 'mở' được)
+    làm device bị invalidate → cam thật cũng 'can't grab frame'. Dò xong phải trả lại ngay.
+    """
+    with _reg_lock:
+        cam = _cams.pop(index, None)
+    if cam is not None:
+        cam.release()
+
+
 def release_all() -> None:
     with _reg_lock:
         for c in _cams.values():

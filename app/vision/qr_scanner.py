@@ -1,55 +1,149 @@
-"""Nhận diện món bằng QUÉT DOTCODE/QR trên chén.
+"""VISION — Mô hình B: cam CỐ ĐỊNH top-down nhìn xuống khay.
 
-Luồng: robot GẮP theo teaching point → ĐẶT lên khay → gọi verify_dish() để camera
-(top-down vùng khay) quét dotcode nắp và so với món kỳ vọng.
-DRY_RUN / chưa gắn scanner → trả True (giả định đúng) để test logic.
+1 khung thấy NHIỀU mã (mã khay + mã chén các món đã đặt). Vì vậy:
+  - "ảnh chụp" (snapshot) = đọc NHIỀU khung, chỉ tin mã xuất hiện ĐỦ số khung (chống lóa/chập chờn),
+    ĐẾM theo vị trí (2 chén cùng món = 2).
+  - đọc mã khay: lọc theo TRAY_CODE_PREFIX, phải đúng 1 khay (ca "2 mã khay").
+  - verify đặt món: so DIFFERENTIAL — chỉ chấp khi có ĐÚNG 1 mã MỚI == đúng món
+    (mã có sẵn từ trước / mã khay / món khác đều không đánh lừa được).
+
+Webcam bật/tắt bằng QR_VERIFY_ENABLED (ĐỘC LẬP với DRY_RUN của robot).
 """
 from __future__ import annotations
 import logging
+import time
+from collections import Counter
 from app.config import settings
 
 log = logging.getLogger("qr")
 
 
-def read_tray_code(station: str) -> str:
-    """Đọc MÃ KHAY vật lý ở vùng nạp (đầu quy trình) → dùng để bind-tray.
+# ---------- ảnh chụp đồng thuận ----------
+def snapshot(station: str) -> Counter:
+    """Đọc CONSENSUS_FRAMES khung → Counter mã ỔN ĐỊNH (median số lượng qua các khung).
 
-    DRY_RUN / chưa gắn scanner → trả settings.MOCK_TRAY_CODE (phải là Tray đã đăng ký trên BE).
-    """
-    if settings.DRY_RUN or not settings.QR_VERIFY_ENABLED:
-        code = settings.MOCK_TRAY_CODE
-        log.info("[%s] (dry) đọc mã khay = %r", station, code)
-        return code
-    code = _read_qr(station)          # camera vùng nạp decode QR/dotcode trên khay
-    log.info("[%s] đọc mã khay = %r", station, code)
-    return code
-
-
-def verify_dish(station: str, expected: str) -> bool:
-    """True nếu QR chén ở trạm `station` khớp món `expected`."""
-    if settings.DRY_RUN or not settings.QR_VERIFY_ENABLED:
-        log.info("[%s] (dry) verify QR chén = %s → OK", station, expected)
-        return True
-    # TODO: đọc khung hình từ camera/scanner của trạm này, decode QR
-    #   import cv2; det = cv2.QRCodeDetector(); data,_,_ = det.detectAndDecode(frame)
-    #   return data == expected
-    code = _read_qr(station)
-    ok = (code == expected)
-    if not ok:
-        log.warning("[%s] QR chén SAI: đọc '%s', cần '%s'", station, code, expected)
-    return ok
-
-
-def _read_qr(station: str) -> str:
-    """Chụp 1 khung từ camera của trạm rồi decode QR/dotcode nắp chén.
-
-    Hiện 1 webcam (top-down) phục vụ chung → dùng CAM_INTAKE_INDEX cho mọi trạm.
-    Khi đủ camera/trạm: map station → index riêng ở đây.
+    Gồm CẢ mã khay lẫn mã món. Dùng median để 1 khung lóa/miss không làm sai kết quả.
     """
     from app.vision.camera import get_camera
-    from app.vision.codes import read_one
-    frame = get_camera().grab()           # mặc định CAM_INTAKE_INDEX
-    if frame is None:
-        log.warning("[%s] không lấy được khung từ camera", station)
-        return ""
-    return read_one(frame) or ""
+    from app.vision.codes import read_multiset
+    cam = get_camera()
+    frames: list[Counter] = []
+    deadline = time.monotonic() + settings.SNAPSHOT_TIMEOUT_SEC
+    while len(frames) < settings.CONSENSUS_FRAMES and time.monotonic() < deadline:
+        frame = cam.grab()
+        if frame is None:
+            time.sleep(0.05)
+            continue
+        frames.append(read_multiset(frame))
+        time.sleep(0.03)
+    if not frames:
+        return Counter()
+    payloads = set().union(*(set(c) for c in frames))
+    result: Counter = Counter()
+    for p in payloads:
+        counts = sorted(c.get(p, 0) for c in frames)
+        med = counts[len(counts) // 2]        # median: mã phải thấy ở ĐA SỐ khung mới tính
+        if med > 0:
+            result[p] = med
+    return result
+
+
+def _is_tray(code: str) -> bool:
+    return bool(code) and code.upper().startswith(settings.TRAY_CODE_PREFIX.upper())
+
+
+def _dishes(counter: Counter) -> Counter:
+    """Bỏ mã khay → chỉ còn mã MÓN."""
+    return Counter({c: n for c, n in counter.items() if not _is_tray(c)})
+
+
+def dishes_of(counter: Counter) -> Counter:
+    """Phần mã MÓN của 1 ảnh chụp (public — orchestrator dùng cho audit)."""
+    return _dishes(counter)
+
+
+def check_tray(counter: Counter, expected_code: str | None) -> tuple[bool, str]:
+    """KHOAN DUNG: giữ đúng khay đã bind trong suốt lúc ráp, mà không đẻ lỗi giả.
+
+    - Không thấy mã khay nào  → OK (tô/cánh tay che là chuyện thường).
+    - Thấy mã khay và CÓ khay đã bind → OK (thấy thêm khay khác thì chỉ cảnh báo).
+    - Thấy mã khay nhưng KHÔNG có khay đã bind → SAI KHAY (bị tráo/rút) → caller giữ-staff.
+    """
+    if not expected_code:
+        return True, ""                       # job chạy không khay → không có gì để đối chiếu
+    trays = [c for c in counter if _is_tray(c)]
+    if not trays:
+        return True, ""                       # bị che → khoan dung
+    if any(c.upper() == expected_code.upper() for c in trays):
+        if len(trays) > 1:
+            log.warning("thấy NHIỀU khay %s (khay đã bind %r vẫn có mặt)", trays, expected_code)
+        return True, ""
+    return False, (f"SAI KHAY: khung thấy {trays} nhưng đơn gắn với {expected_code!r} "
+                   f"(khay bị tráo/rút giữa chừng?)")
+
+
+def snapshot_dishes(station: str) -> Counter:
+    """Ảnh chụp CHỈ mã món trên khay (bỏ mã khay). Dùng làm mốc 'trước' cho differential."""
+    if not settings.QR_VERIFY_ENABLED:
+        return Counter()
+    return _dishes(snapshot(station))
+
+
+# ---------- đọc mã KHAY (bind-tray) ----------
+def read_tray_code(station: str) -> str:
+    """Chờ đúng 1 mã KHAY (prefix TRAY_CODE_PREFIX) xuất hiện trước cam → trả mã đó.
+
+    QR_VERIFY_ENABLED=false → trả settings.MOCK_TRAY_CODE.
+    0 khay → chờ tới TRAY_WAIT_SEC (khay chưa tới); >1 khay → mập mờ, không đoán bừa.
+    Hết giờ / mập mờ → trả "" (caller xử: giữ-staff).
+    """
+    if not settings.QR_VERIFY_ENABLED:
+        code = settings.MOCK_TRAY_CODE
+        log.info("[%s] (mock) mã khay = %r", station, code)
+        return code
+    deadline = time.monotonic() + settings.TRAY_WAIT_SEC
+    while True:
+        trays = [c for c in snapshot(station) if _is_tray(c)]
+        if len(trays) == 1:
+            log.info("[%s] 📷 mã khay = %r", station, trays[0])
+            return trays[0]
+        if len(trays) > 1:
+            log.warning("[%s] 📷 THẤY %d mã khay %s — mập mờ, không bind bừa", station, len(trays), trays)
+        if time.monotonic() >= deadline:
+            log.warning("[%s] 📷 hết %.0fs chưa thấy đúng 1 mã khay (thấy %s)",
+                        station, settings.TRAY_WAIT_SEC, trays or "∅")
+            return ""
+        time.sleep(0.15)
+
+
+# ---------- verify ĐẶT MÓN (differential) ----------
+def verify_new_placement(station: str, before: Counter, expected: str,
+                         tray_code: str | None = None) -> tuple[bool, str]:
+    """True nếu SAU khi đặt, trên khay xuất hiện ĐÚNG 1 mã MỚI == `expected` (so với `before`).
+
+    - Chưa thấy gì mới (robot đang che / mã chưa đọc được / DRY chờ người đưa mã) → chờ tới PLACE_VERIFY_SEC.
+    - Có mã mới nhưng SAI món / nhiều hơn 1 → FAIL dứt khoát (không chờ nữa).
+    Trả (ok, lý do) để caller ghi log + quyết định retry/giữ-staff.
+    """
+    if not settings.QR_VERIFY_ENABLED:
+        return True, f"(mock) {expected}"
+    deadline = time.monotonic() + settings.PLACE_VERIFY_SEC
+    last_new: Counter = Counter()
+    while True:
+        snap = snapshot(station)             # 1 ảnh chụp dùng cho CẢ kiểm khay lẫn kiểm món
+        ok_tray, why = check_tray(snap, tray_code)
+        if not ok_tray:                      # khay bị tráo giữa chừng → dừng ngay, đừng đặt tiếp
+            return False, why
+        after = _dishes(snap)
+        new = after - before                 # Counter trừ: chỉ giữ cái TĂNG (mã mới xuất hiện)
+        last_new = new
+        total = sum(new.values())
+        if total == 1 and new.get(expected, 0) == 1:
+            log.info("[%s] 📷 verify OK: mã mới = %r", station, expected)
+            return True, f"đúng {expected}"
+        if total >= 1:                        # có mã mới nhưng SAI / >1 → fail ngay
+            return False, f"đặt SAI: mã mới={dict(new)} (cần {{{expected!r}:1}})"
+        if time.monotonic() >= deadline:
+            return False, (f"hết {settings.PLACE_VERIFY_SEC:.0f}s không thấy mã mới đúng {expected!r} "
+                           f"(chưa đặt / mã không đọc được)")
+        time.sleep(0.1)

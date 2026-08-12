@@ -16,13 +16,18 @@ class Item(BaseModel):
     dishName: str | None = None
     quantity: int = 1
     station: str | None = None        # BE có thể chưa set → route mặc định S1 khi test
-    laneCode: str | None = None       # nhãn lane BE gửi (vd "S1-L2") → teaching point ưu tiên
+    laneCode: str | None = None       # nhãn lane BE gửi (vd "S1_L2", UNDERSCORE) → teaching point ưu tiên
     placeCode: str | None = None      # nhãn vị trí đặt trên khay (vd "PLACE_S1_2") → ưu tiên hơn index
+    expectedCode: str | None = None   # MÃ dotcode kỳ vọng trên nắp chén (chốt lúc tạo job). Rỗng → dùng dishName.
     done: bool = False                # BE báo món ĐÃ phục vụ lượt trước (resume) → SKIP, khỏi gắp lại
 
     @property
     def dish(self) -> str:            # tiện log
         return self.dishName or self.dishId or "?"
+
+    @property
+    def expected_code(self) -> str:   # mã cần khớp khi verify chén (ưu tiên expectedCode BE gửi)
+        return self.expectedCode or self.dishName or ""
 
 
 class ServingJob(BaseModel):

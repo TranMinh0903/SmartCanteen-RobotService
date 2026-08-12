@@ -74,11 +74,13 @@ class SignalRClient:
             log.error("ReceiveJob parse/submit lỗi: %s | raw=%s", e, args)
 
     def _on_ping(self, args) -> None:
-        """HYBRID: ping 'JobAvailable' (không data) -> kéo job từ BE (drain)."""
-        log.info("🔔 JobAvailable (ping) -> pull")
+        """PULL-ON-DEMAND: ping 'JobAvailable' (không data) -> ĐÁNH THỨC orchestrator tự kéo 1 job.
+
+        Callback chạy trên THREAD signalrcore → set event qua call_soon_threadsafe (an toàn loop chính).
+        """
+        log.info("🔔 JobAvailable (ping) -> đánh thức pull")
         if self._loop is not None:
-            from app.puller import drain
-            asyncio.run_coroutine_threadsafe(drain(), self._loop)
+            self._loop.call_soon_threadsafe(orchestrator.notify_work_available)
 
     async def report(self, update: StatusUpdate) -> None:
         if self._conn is None:

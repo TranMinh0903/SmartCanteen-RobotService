@@ -98,6 +98,47 @@ def read_one(frame) -> str | None:
     return codes[0] if codes else None
 
 
+# ===== Đọc theo VỊ TRÍ (đếm được 2 chén CÙNG món) =====
+# detect() khử trùng theo payload → 2 chén "Com Ga" gộp thành 1, ĐẾM SAI. Ở đây KHÔNG khử trùng
+# mà gom theo cụm vị trí: 2 mã cùng nội dung ở 2 chỗ = 2 chén; cùng chỗ (nhiễu) = 1.
+_SAME_SPOT_PX = 40      # 2 tâm gần hơn ngần này (px) coi là CÙNG 1 mã vật lý
+
+
+def _center(pts) -> tuple[int, int]:
+    import numpy as _np
+    a = _np.asarray(pts).reshape(-1, 2)
+    return int(a[:, 0].mean()), int(a[:, 1].mean())
+
+
+def _detect_all(frame):
+    """Như detect() nhưng KHÔNG khử trùng payload — trả [(payload, center)] cho MỌI mã vật lý."""
+    if frame is None:
+        return []
+    kind = _kind()
+    raw = []
+    if kind in ("qr", "both"):
+        raw += _detect_qr(frame)
+    if kind in ("datamatrix", "dm", "both"):
+        raw += _detect_dm(frame)
+    out = []
+    for payload, pts in raw:
+        if not payload:
+            continue
+        c = _center(pts)
+        # gộp nếu đã có mã CÙNG payload ở cụm gần (tránh đếm đôi 1 mã vật lý)
+        dup = any(p == payload and abs(cx - c[0]) <= _SAME_SPOT_PX and abs(cy - c[1]) <= _SAME_SPOT_PX
+                  for p, (cx, cy) in out)
+        if not dup:
+            out.append((payload, c))
+    return out
+
+
+def read_multiset(frame):
+    """Counter payload→SỐ LƯỢNG (đếm theo vị trí). Frame None → Counter rỗng."""
+    from collections import Counter
+    return Counter(p for p, _ in _detect_all(frame))
+
+
 def encode_datamatrix(text: str):
     """Sinh ảnh Data Matrix (BGR ndarray) cho `text`. None nếu không có pylibdmtx."""
     if not _HAS_DM:
