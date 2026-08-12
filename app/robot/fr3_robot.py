@@ -6,6 +6,7 @@ Pattern mượn từ dự án cờ (FR5Robot trong robot_VIP.py).
 from __future__ import annotations
 import logging
 import time
+from app.config import settings
 
 log = logging.getLogger("fr3")
 
@@ -32,13 +33,47 @@ class FR3Robot:
             self.connected = (err == 0)
             log.info("[%s] %s ket noi %s (SDK %s)", self.station,
                      "OK" if self.connected else "FAIL", self.ip, ver)
+            if self.connected:
+                self.activate_gripper()                 # kích hoạt kẹp JODELL sau khi nối
         except Exception as e:  # noqa: BLE001
             self.connected = False
             log.error("[%s] loi ket noi %s: %s", self.station, self.ip, e)
         return self.connected
 
+    # ---- KẸP: JODELL EPG40-050 (điện, RS485). Điều khiển qua ActGripper + MoveGripper ----
+    #   (KHÔNG dùng SetToolDO — đó chỉ cho kẹp khí nén). Gripper cấu hình trên web pendant.
+    def activate_gripper(self) -> bool:
+        """ActGripper(index, 1) — kích hoạt kẹp 1 lần sau khi nối. Cần đã cấu hình ở pendant."""
+        if self.dry_run:
+            return True
+        try:
+            err, cfg = self.robot.GetGripperConfig()     # [number, company, device, softver]
+            log.info("[%s] GripperConfig=%s (err=%s)", self.station, cfg, err)
+            rc = self.robot.ActGripper(settings.GRIPPER_INDEX, 1)
+            log.info("[%s] ActGripper(index=%s) rc=%s", self.station, settings.GRIPPER_INDEX, rc)
+            return rc == 0
+        except Exception as e:  # noqa: BLE001
+            log.error("[%s] activate_gripper lỗi: %s", self.station, e)
+            return False
+
+    def set_gripper(self, close: bool) -> bool:
+        """Đóng (kẹp tô) / mở (nhả) — MoveGripper theo % vị trí trong config. block=0 = chờ xong."""
+        if self.dry_run:
+            log.info("[%s] (dry) %s kẹp", self.station, "ĐÓNG" if close else "MỞ")
+            return True
+        pos = settings.GRIPPER_CLOSE_POS if close else settings.GRIPPER_OPEN_POS
+        try:
+            rc = self.robot.MoveGripper(
+                settings.GRIPPER_INDEX, pos, settings.GRIPPER_VEL, settings.GRIPPER_FORCE,
+                settings.GRIPPER_MAXTIME, 0, settings.GRIPPER_TYPE, 0, 0, 0)   # block=0: chờ xong
+            log.info("[%s] MoveGripper %s pos=%s rc=%s",
+                     self.station, "ĐÓNG" if close else "MỞ", pos, rc)
+            return rc == 0
+        except Exception as e:  # noqa: BLE001
+            log.error("[%s] set_gripper lỗi: %s", self.station, e)
+            return False
+
     # ---- thao tác cốt lõi: gắp tô ở lane (teaching point) → đặt lên khay ----
-    _GRIPPER_DO_ID  = 0           # Tool Digital Output ID điều khiển kẹp (xem test_gripper.py)
     _APPROACH_DZ    = 100.0       # mm nhấc/hạ THẲNG đứng quanh điểm gắp/đặt (chống đổ); override bằng "approach_dz" trong JSON
 
     @staticmethod
@@ -112,32 +147,49 @@ class FR3Robot:
             above_lane  = self._lift(lane_tcp, dz_lane)
             above_place = self._lift(place_tcp, dz_place)
 
-            # --- trình tự gắp/đặt AN TOÀN: hạ/nhấc THẲNG, không vươn-quăng ngang ---
+            # --- trình tự gắp/đặt AN TOÀN ---
+            # Đoạn DÀI (tới lane / sang khay) = MOVEJ: đi theo khớp, tự lượn qua vùng đế —
+            #   đường thẳng Cartesian dài bị controller từ chối rc=14 (quỹ đạo sát trục đế, đo 12/08).
+            # Đoạn NGẮN hạ/nhấc THẲNG đứng = MOVEL: chống đổ tô (đã đo hop 40mm rc=0).
             steps = [
-                ("MOVE", above_lane,  "① tới trên lane"),   # tới phía trên lane ở độ cao an toàn
-                ("MOVE", lane_tcp,    "② hạ xuống gắp"),     # hạ thẳng xuống điểm gắp
-                ("GRIP", 1,           "③ đóng kẹp"),          # kẹp tô
-                ("MOVE", above_lane,  "④ nhấc lên"),          # nhấc thẳng lên (nhấc khỏi kệ)
-                ("MOVE", above_place, "⑤ sang trên khay"),    # sang ô khay, giữ độ cao
-                ("MOVE", place_tcp,   "⑥ hạ đặt"),            # hạ thẳng đặt xuống khay
-                ("GRIP", 0,           "⑦ mở kẹp"),            # nhả tô
-                ("MOVE", above_place, "⑧ rút lên"),           # rút thẳng lên, sẵn cho món kế
+                ("GRIP",  0,           "⓪ mở kẹp sẵn sàng"),  # chuẩn hóa: ngón phải MỞ trước khi hạ (tránh cụng vành tô)
+                ("MOVEJ", above_lane,  "① tới trên lane"),   # đoạn dài → theo khớp
+                ("MOVEL", lane_tcp,    "② hạ xuống gắp"),     # hạ thẳng xuống điểm gắp
+                ("GRIP",  1,           "③ đóng kẹp"),          # kẹp tô
+                ("MOVEL", above_lane,  "④ nhấc lên"),          # nhấc thẳng lên (nhấc khỏi kệ)
+                ("MOVEJ", above_place, "⑤ sang trên khay"),    # đoạn dài → theo khớp (đang cầm tô: giữ nguyên độ cao)
+                ("MOVEL", place_tcp,   "⑥ hạ đặt"),            # hạ thẳng đặt xuống khay
+                ("GRIP",  0,           "⑦ mở kẹp"),            # nhả tô
+                ("MOVEL", above_place, "⑧ rút lên"),           # rút thẳng lên, sẵn cho món kế
             ]
             for kind, arg, desc in steps:
                 if kind == "GRIP":
-                    self.robot.SetToolDO(self._GRIPPER_DO_ID, arg)
-                    time.sleep(0.5)                            # đợi kẹp đóng/mở xong
+                    self.set_gripper(close=(arg == 1))         # 1=đóng(kẹp tô), 0=mở(nhả) — MoveGripper block=0 chờ xong
                     continue
-                log.info("[%s] MoveL %s", self.station, desc)
-                rc = self.robot.MoveL(arg, tool=0, user=0, vel=vel, ovl=ovl)
+                log.info("[%s] %s %s arg=%s vel=%s ovl=%s", self.station, kind, desc, arg, vel, ovl)
+                if kind == "MOVEJ":
+                    err_ik, jnt = self.robot.GetInverseKin(0, list(arg), -1)   # IK tham chiếu tư thế hiện tại → (err, [j1..j6])
+                    if err_ik != 0 or jnt is None:
+                        log.error("[%s] IK cho %s lỗi rc=%s", self.station, desc, err_ik)
+                        return False
+                    jnt = [float(x) for x in jnt]
+                    ok_j, warns = self.check_joints(jnt)
+                    for w in warns:
+                        log.warning("[%s] %s: %s", self.station, desc, w)
+                    if not ok_j:
+                        log.error("[%s] ⛔ %s: IK vượt soft limit — dạy lại điểm.", self.station, desc)
+                        return False
+                    rc = self.robot.MoveJ(jnt, tool=0, user=0, vel=vel, ovl=ovl)
+                else:
+                    rc = self.robot.MoveL(arg, tool=0, user=0, vel=vel, ovl=ovl)
                 if rc != 0:
-                    log.error("[%s] MoveL %s lỗi rc=%s", self.station, desc, rc)
+                    log.error("[%s] %s %s lỗi rc=%s", self.station, kind, desc, rc)
                     return False
 
             log.info("[%s] pick_and_place '%s' xong", self.station, dish)
             return True
         except Exception as e:  # noqa: BLE001
-            log.error("[%s] lỗi pick_and_place: %s", self.station, e)
+            log.exception("[%s] lỗi pick_and_place: %s", self.station, e)  # log.exception = kèm full traceback
             return False
 
     # ---- TEST ĐẦU: cú move an toàn (xoay cổ tay +10° rồi về) — KHÔNG cần teaching point ----
@@ -247,17 +299,32 @@ class FR3Robot:
             if not self.move_to_point(name, vel, ovl):
                 return False
             time.sleep(0.2)
-            # TODO(gripper): tới `lane` → SetToolDO(0,1); tới `place` → SetToolDO(0,0)
+            # TODO(gripper): tới `lane` → set_gripper(close=True); tới `place` → set_gripper(close=False)
         log.info("[%s] run_pick_place xong.", self.station)
         return True
 
+    def wake(self) -> None:
+        """Đánh thức tay: xóa lỗi reset-được -> Mode auto -> enable.
+        ⚠️ E-stop phải được NHẢ nút vật lý TRƯỚC thì ResetAllError mới xóa được lỗi."""
+        if self.dry_run or self.robot is None:
+            return
+        rc_reset = self.robot.ResetAllError()      # xóa lỗi reset-được (sau khi nhả E-stop)
+        _, codes = self.robot.GetRobotErrorCode()  # [main, sub] để soi nếu vẫn kẹt
+        self.robot.Mode(0); time.sleep(0.3)        # auto mode để MoveJ/MoveL
+        rc_en = self.robot.RobotEnable(1); time.sleep(0.8)
+        log.info("[%s] wake: ResetAllError=%s errorCode=%s RobotEnable=%s",
+                 self.station, rc_reset, codes, rc_en)
+
     def run_sequence(self, names: list[str], vel: float = 15.0, ovl: float = 30.0) -> bool:
-        """Chạy MoveJ lần lượt qua danh sách teaching point (tên tuỳ ý)."""
+        """Chạy MoveJ lần lượt qua danh sách teaching point (tên tuỳ ý).
+
+        Tự KHÔI PHỤC sau E-stop/lỗi: xóa lỗi reset-được -> Mode auto -> enable.
+        ⚠️ E-stop phải được NHẢ nút vật lý TRƯỚC thì ResetAllError mới xóa được lỗi.
+        """
         if self.dry_run or self.robot is None:
             log.info("[%s] (dry) run_sequence %s", self.station, names)
             return True
-        self.robot.Mode(0); time.sleep(0.3)      # auto mode để MoveJ
-        self.robot.RobotEnable(1); time.sleep(0.8)
+        self.wake()
         for name in names:
             if not self.move_to_point(name, vel, ovl):
                 return False
