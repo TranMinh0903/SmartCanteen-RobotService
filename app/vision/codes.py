@@ -101,7 +101,13 @@ def read_one(frame) -> str | None:
 # ===== Đọc theo VỊ TRÍ (đếm được 2 chén CÙNG món) =====
 # detect() khử trùng theo payload → 2 chén "Com Ga" gộp thành 1, ĐẾM SAI. Ở đây KHÔNG khử trùng
 # mà gom theo cụm vị trí: 2 mã cùng nội dung ở 2 chỗ = 2 chén; cùng chỗ (nhiễu) = 1.
-_SAME_SPOT_PX = 40      # 2 tâm gần hơn ngần này (px) coi là CÙNG 1 mã vật lý
+_SAME_SPOT_PX = 40      # 2 tâm gần hơn ngần này coi là CÙNG 1 mã vật lý — CHUẨN THEO KHUNG 1280px
+
+
+def _same_spot_px(frame) -> int:
+    """Ngưỡng 'cùng chỗ' scale theo bề rộng khung — 40px căn ở 1280; lên 1080p/2K phải nở theo,
+    không thì 2 chén sát nhau bị đếm sai (mìn #3 kế hoạch validate cam)."""
+    return max(20, int(_SAME_SPOT_PX * frame.shape[1] / 1280))
 
 
 def _center(pts) -> tuple[int, int]:
@@ -121,12 +127,13 @@ def _detect_all(frame):
     if kind in ("datamatrix", "dm", "both"):
         raw += _detect_dm(frame)
     out = []
+    spot = _same_spot_px(frame)
     for payload, pts in raw:
         if not payload:
             continue
         c = _center(pts)
         # gộp nếu đã có mã CÙNG payload ở cụm gần (tránh đếm đôi 1 mã vật lý)
-        dup = any(p == payload and abs(cx - c[0]) <= _SAME_SPOT_PX and abs(cy - c[1]) <= _SAME_SPOT_PX
+        dup = any(p == payload and abs(cx - c[0]) <= spot and abs(cy - c[1]) <= spot
                   for p, (cx, cy) in out)
         if not dup:
             out.append((payload, c))

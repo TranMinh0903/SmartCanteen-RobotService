@@ -62,10 +62,15 @@ def dishes_of(counter: Counter) -> Counter:
     return _dishes(counter)
 
 
-def check_tray(counter: Counter, expected_code: str | None) -> tuple[bool, str]:
-    """KHOAN DUNG: giữ đúng khay đã bind trong suốt lúc ráp, mà không đẻ lỗi giả.
+def check_tray(counter: Counter, expected_code: str | None, strict: bool = False) -> tuple[bool, str]:
+    """Giữ đúng khay đã bind trong suốt lúc ráp.
 
-    - Không thấy mã khay nào  → OK (tô/cánh tay che là chuyện thường).
+    KHOAN DUNG (mặc định — giữa lúc ráp, tay/tô che là chuyện thường):
+    - Không thấy mã khay nào  → OK.
+    NGHIÊM (strict=True — dùng ở AUDIT CUỐI, tay đã rút, khay đứng yên):
+    - Không thấy mã khay đã bind → FAIL: khay bị rút/tráo bằng khay không mã, hoặc nhãn khay
+      bị tô che (nhãn phải dán góc/mép khay — vị trí không bao giờ bị che khi khay đầy).
+    Chung cho cả 2 chế độ:
     - Thấy mã khay và CÓ khay đã bind → OK (thấy thêm khay khác thì chỉ cảnh báo).
     - Thấy mã khay nhưng KHÔNG có khay đã bind → SAI KHAY (bị tráo/rút) → caller giữ-staff.
     """
@@ -73,6 +78,9 @@ def check_tray(counter: Counter, expected_code: str | None) -> tuple[bool, str]:
         return True, ""                       # job chạy không khay → không có gì để đối chiếu
     trays = [c for c in counter if _is_tray(c)]
     if not trays:
+        if strict:
+            return False, (f"AUDIT: không thấy mã khay nào để xác nhận khay {expected_code!r} — "
+                           f"khay bị rút/tráo hoặc nhãn bị che (nhãn khay phải dán mép, không bị tô đè)")
         return True, ""                       # bị che → khoan dung
     if any(c.upper() == expected_code.upper() for c in trays):
         if len(trays) > 1:

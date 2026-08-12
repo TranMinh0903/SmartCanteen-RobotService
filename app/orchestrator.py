@@ -144,11 +144,14 @@ class Orchestrator:
                            station, item.dishId)
 
     def _audit_tray(self, job: ServingJob) -> None:
-        """Kiểm tra cuối: ĐÚNG KHAY + tập mã món trên khay không vượt quá đơn (bắt chén lạ/dư)."""
+        """Kiểm tra cuối (chế độ NGHIÊM — tay đã rút, khay đứng yên, không còn lý do 'bị che tạm'):
+        ① PHẢI NHÌN THẤY đúng mã khay đã bind (bắt khay bị rút/tráo khay-không-mã — lỗ hổng 12/08)
+        ② mã món trên khay không VƯỢT đơn (chén lạ/dư)
+        ③ mã món trên khay không THIẾU so với đơn (bắt tô đã đặt bị nhấc mất giữa chừng)."""
         if not settings.QR_VERIFY_ENABLED:
             return
         snap = snapshot(settings.DEMO_STATION)
-        ok_tray, why = check_tray(snap, job.trayCode)      # chốt chặn cuối: đúng khay mới cho lên kệ
+        ok_tray, why = check_tray(snap, job.trayCode, strict=True)   # chốt chặn cuối: PHẢI thấy đúng khay
         if not ok_tray:
             raise HoldForStaff(why, settings.DEMO_STATION)
         on_tray = dishes_of(snap)
@@ -160,7 +163,14 @@ class Orchestrator:
             raise HoldForStaff(
                 f"khay có chén LẠ/DƯ {dict(stray)} (đơn cần {dict(allowed)}) — staff kiểm",
                 settings.DEMO_STATION)
-        log.info("   🔎 audit khay OK: %s ⊆ đơn %s", dict(on_tray), dict(allowed))
+        missing = allowed - on_tray        # đơn cần mà khay KHÔNG thấy = tô bị nhấc/lật/mã bị che
+        if missing:
+            raise HoldForStaff(
+                f"khay THIẾU món {dict(missing)} (đơn cần {dict(allowed)}, khay thấy {dict(on_tray)}) "
+                f"— tô bị nhấc mất/lật úp mã? staff kiểm",
+                settings.DEMO_STATION)
+        log.info("   🔎 audit khay OK: %s == đơn %s (khay %s xác nhận)",
+                 dict(on_tray), dict(allowed), job.trayCode)
 
     async def _demo(self, job: ServingJob) -> None:
         arm = fleet.get(settings.DEMO_STATION)
