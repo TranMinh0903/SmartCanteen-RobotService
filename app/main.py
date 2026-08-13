@@ -28,6 +28,16 @@ log = logging.getLogger("main")
 async def lifespan(app: FastAPI):
     log.info("Khởi động robot-arm-service (DRY_RUN=%s)", settings.DRY_RUN)
     fleet.connect_all()
+
+    # HÂM NÓNG camera ngay lúc boot (nền): mở MSMF + warmup mất ~15-20s — không hâm thì
+    # cú /scan-tray ĐẦU TIÊN timeout, Unity tray-first tưởng lỗi (đo 13/08: lần 1 15s, sau đó 1.3s).
+    if settings.QR_VERIFY_ENABLED:
+        def _warm_cam() -> None:
+            from app.vision.camera import get_camera
+            ok = get_camera().open()
+            log.info("Hâm nóng camera lúc boot: %s", "OK" if ok else "KHÔNG MỞ ĐƯỢC")
+        asyncio.get_running_loop().run_in_executor(None, _warm_cam)
+
     loop_task = asyncio.create_task(orchestrator.run())   # job loop chạy nền
     await signalr_client.start()                          # nối RA Backend (ping/status)
 
@@ -155,12 +165,13 @@ async def arm_play(station: str, vel: float = 50.0, ovl: float = 60.0):
 
 
 @app.get("/scan-tray")
-async def scan_tray(station: str | None = None):
+async def scan_tray(station: str | None = None, wait: float | None = None):
     """Unity MƯỢN webcam Edge đọc mã KHAY vật lý -> trả CHUỖI thô.
-    Unity cầm mã này gọi BE bind-tray; BE mới validate (đăng ký? Available?)."""
+    Unity cầm mã này hỏi BE CheckTray (hợp lệ?) rồi mới pull + bind.
+    wait=0 -> QUÉT NHANH 1 lần (vòng poll tray-first, không chặn 30s); bỏ trống -> chờ TRAY_WAIT_SEC."""
     from app.vision.qr_scanner import read_tray_code
     st = station or settings.DEMO_STATION
-    code = await asyncio.to_thread(read_tray_code, st)
+    code = await asyncio.to_thread(read_tray_code, st, wait)
     return {"station": st, "trayCode": code or None, "found": bool(code)}
 
 

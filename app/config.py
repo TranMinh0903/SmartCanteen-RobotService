@@ -61,8 +61,9 @@ class Settings(BaseSettings):
     # Loại mã trên nắp hộp: qr | datamatrix | both (đọc cả hai).
     # Data Matrix cần pylibdmtx (+ setuptools<74 trên Python 3.12).
     CODE_KIND: str = "both"
-    CODE_DM_TIMEOUT_MS: int = 300   # giới hạn decode Data Matrix mỗi khung — 150 căn cho 720p;
-                                    # C280 chạy 1080p cần ~gấp đôi (chốt lại theo số đo V1.3 kế hoạch validate cam)
+    CODE_DM_TIMEOUT_MS: int = 600   # ngân sách decode DM mỗi khung. ĐO 13/08 trên khung THẬT
+                                    # (3 mã, hơi nghiêng/mờ): 300ms chỉ bắt 2/3; 600ms + decode
+                                    # bản thu 0.5 (codes._DM_DOWNSCALE_W) = 3/3 mọi khung.
 
     # Webcam QUÉT LẶP: khi đọc mã khay/chén, thử liên tục tối đa N giây tới khi decode được
     # (để KỊP đưa mã vào cam — robot đặt hoặc người cầm mã lúc test). 0 = chụp 1 khung như cũ.

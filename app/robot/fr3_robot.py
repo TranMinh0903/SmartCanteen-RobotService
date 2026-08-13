@@ -83,6 +83,24 @@ class FR3Robot:
         p[2] += dz
         return p
 
+    def _reachable_above(self, tcp: list, want_dz: float, label: str) -> tuple[list | None, float]:
+        """Điểm approach CAO NHẤT mà IK giải được: thử want_dz rồi 60/40/25mm (chỉ các mức < want_dz).
+
+        Điểm dạy sát mép tầm với thì cộng dz cứng sẽ vô nghiệm (S1_L2 +100 → rc=112, đo 13/08).
+        Sàn 25mm: vẫn đủ đoạn hạ THẲNG đứng chống đổ tô. Không mức nào giải được → (None, 0)."""
+        ladder = [want_dz] + [d for d in (60.0, 40.0, 25.0) if d < want_dz]
+        for dz in ladder:
+            cand = self._lift(tcp, dz)
+            err, jnt = self.robot.GetInverseKin(0, list(cand), -1)
+            if err == 0 and jnt is not None:
+                if dz != want_dz:
+                    log.warning("[%s] %s: hạ approach %.0f→%.0fmm (điểm sát mép tầm với — IK không giải được mức cao)",
+                                self.station, label, want_dz, dz)
+                return cand, dz
+        log.error("[%s] ⛔ %s: IK vô nghiệm ở MỌI mức approach %s — điểm dạy ngoài/quá sát mép tầm với, cần dạy lại hoặc xê kệ vào gần đế.",
+                  self.station, label, ladder)
+        return None, 0.0
+
     def _resolve_point(self, pts: dict, name: str, kind: str = "LANE") -> str | None:
         """Khớp teaching point theo MÃ VỊ TRÍ (BE gửi: lane 'S1_L2', place 'PLACE_S1_2'):
         1. Exact match.
@@ -144,8 +162,13 @@ class FR3Robot:
 
             dz_lane  = float(pts[resolved_lane].get("approach_dz", self._APPROACH_DZ))
             dz_place = float(pts[resolved_place].get("approach_dz", self._APPROACH_DZ))
-            above_lane  = self._lift(lane_tcp, dz_lane)
-            above_place = self._lift(place_tcp, dz_place)
+            # APPROACH THÍCH ỨNG (13/08): điểm dạy có thể nằm SÁT MÉP tầm với (S1_L2: bán kính
+            #   419mm, z=600 ≈ kịch trần 622mm FR3) → điểm dạy+dz cứng có thể VÔ NGHIỆM IK (rc=112).
+            #   Thử dz từ cao xuống thấp, lấy mức CAO NHẤT giải được — khỏi dạy lại điểm.
+            above_lane, used_lane = self._reachable_above(lane_tcp, dz_lane, "trên-lane " + resolved_lane)
+            above_place, used_place = self._reachable_above(place_tcp, dz_place, "trên-khay " + resolved_place)
+            if above_lane is None or above_place is None:
+                return False
 
             # --- trình tự gắp/đặt AN TOÀN ---
             # Đoạn DÀI (tới lane / sang khay) = MOVEJ: đi theo khớp, tự lượn qua vùng đế —

@@ -98,18 +98,22 @@ def snapshot_dishes(station: str) -> Counter:
 
 
 # ---------- đọc mã KHAY (bind-tray) ----------
-def read_tray_code(station: str) -> str:
+def read_tray_code(station: str, wait_sec: float | None = None) -> str:
     """Chờ đúng 1 mã KHAY (prefix TRAY_CODE_PREFIX) xuất hiện trước cam → trả mã đó.
 
     QR_VERIFY_ENABLED=false → trả settings.MOCK_TRAY_CODE.
-    0 khay → chờ tới TRAY_WAIT_SEC (khay chưa tới); >1 khay → mập mờ, không đoán bừa.
-    Hết giờ / mập mờ → trả "" (caller xử: giữ-staff).
+    0 khay → chờ tới ngân sách (khay chưa tới); >1 khay → mập mờ, không đoán bừa.
+    Hết giờ / mập mờ → trả "" (caller xử: giữ-staff / chờ tiếp).
+
+    wait_sec: None → dùng TRAY_WAIT_SEC (mặc định, cho bind); 0 → QUÉT NHANH 1 lần
+      (cho vòng poll tray-first của Unity — không chặn 30s mỗi nhịp idle).
     """
     if not settings.QR_VERIFY_ENABLED:
         code = settings.MOCK_TRAY_CODE
         log.info("[%s] (mock) mã khay = %r", station, code)
         return code
-    deadline = time.monotonic() + settings.TRAY_WAIT_SEC
+    budget = settings.TRAY_WAIT_SEC if wait_sec is None else max(0.0, wait_sec)
+    deadline = time.monotonic() + budget
     while True:
         trays = [c for c in snapshot(station) if _is_tray(c)]
         if len(trays) == 1:
@@ -118,8 +122,9 @@ def read_tray_code(station: str) -> str:
         if len(trays) > 1:
             log.warning("[%s] 📷 THẤY %d mã khay %s — mập mờ, không bind bừa", station, len(trays), trays)
         if time.monotonic() >= deadline:
-            log.warning("[%s] 📷 hết %.0fs chưa thấy đúng 1 mã khay (thấy %s)",
-                        station, settings.TRAY_WAIT_SEC, trays or "∅")
+            if budget > 0:                    # quét nhanh (budget=0) thì im lặng, khỏi spam log mỗi giây
+                log.warning("[%s] 📷 hết %.0fs chưa thấy đúng 1 mã khay (thấy %s)",
+                            station, budget, trays or "∅")
             return ""
         time.sleep(0.15)
 

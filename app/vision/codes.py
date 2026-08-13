@@ -50,20 +50,36 @@ def _detect_qr(frame):
     return out
 
 
+# pylibdmtx KHÔNG chịu được 2 decode song song (stream + scan/verify cùng lúc → chia nhau CPU
+# trong ngân sách wall-clock → CẢ HAI trắng tay trước hạn — đo 13/08: battery 0/30 khi tab
+# stream đang mở). Khóa toàn cục: một decode một thời điểm, ai tới sau xếp hàng giữ trọn ngân sách.
+_DM_LOCK = __import__("threading").Lock()
+# Khung ≥ ngưỡng này decode trên BẢN THU 0.5 (vùng tìm giảm 4× → nhanh hơn hẳn; mã in 4-5cm
+# ở cự ly làm việc vẫn thừa nét — đo 13/08: thu 0.5 + 600ms = 3/3 mã mọi khung).
+_DM_DOWNSCALE_W = 1400
+
+
 def _detect_dm(frame):
     if not _HAS_DM:
         return []
-    h = frame.shape[0]
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    scale = 0.5 if frame.shape[1] >= _DM_DOWNSCALE_W else 1.0
+    work = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else frame
+    h = work.shape[0]
+    gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
     out = []
     try:
-        for d in _dm_decode(gray, timeout=settings.CODE_DM_TIMEOUT_MS, max_count=8):
+        with _DM_LOCK:
+            found = _dm_decode(gray, timeout=settings.CODE_DM_TIMEOUT_MS, max_count=8)
+        inv = 1.0 / scale
+        for d in found:
             payload = d.data.decode("utf-8", "ignore")
             left, top, w, hh = d.rect.left, d.rect.top, d.rect.width, d.rect.height
-            # pylibdmtx gốc toạ độ Ở DƯỚI-trái → lật y cho cv2 (gốc trên-trái)
+            # pylibdmtx gốc toạ độ Ở DƯỚI-trái → lật y cho cv2 (gốc trên-trái); toạ độ theo
+            # ẢNH LÀM VIỆC (đã thu) → nhân ngược inv để trả về hệ khung GỐC.
             y2 = h - top
             y1 = h - (top + hh)
-            pts = np.array([[left, y1], [left + w, y1], [left + w, y2], [left, y2]], dtype=int)
+            pts = (np.array([[left, y1], [left + w, y1], [left + w, y2], [left, y2]], dtype=float)
+                   * inv).astype(int)
             out.append((payload, pts))
     except Exception as e:  # noqa: BLE001
         log.debug("DM decode lỗi: %s", e)
