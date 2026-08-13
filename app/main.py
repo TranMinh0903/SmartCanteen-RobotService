@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import logging
+import unicodedata
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -188,7 +189,13 @@ async def verify(body: VerifyBody):
     st = body.station or settings.DEMO_STATION
     snap = await asyncio.to_thread(snapshot, st)
     seen = list(dishes_of(snap).keys())
-    return {"station": st, "expected": body.expected, "ok": body.expected in seen, "seen": seen}
+    # So khớp KHÔNG phân biệt hoa/thường + chuẩn hoá Unicode (NFC) — giống check_tray dùng .upper().
+    # Chén in mã "Cơm Trắng" nhưng tên món trong đơn là "Cơm trắng" -> vẫn phải khớp.
+    def _norm(s: str) -> str:
+        return unicodedata.normalize("NFC", s or "").strip().casefold()
+    exp = _norm(body.expected)
+    ok = any(_norm(s) == exp for s in seen)
+    return {"station": st, "expected": body.expected, "ok": ok, "seen": seen}
 
 
 @app.get("/camera/stream")
