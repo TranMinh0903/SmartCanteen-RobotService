@@ -207,6 +207,7 @@ class FR3Robot:
                     rc = self.robot.MoveL(arg, tool=0, user=0, vel=vel, ovl=ovl)
                 if rc != 0:
                     log.error("[%s] %s %s lỗi rc=%s", self.station, kind, desc, rc)
+                    self._log_error_state(f"{kind} {desc} rc={rc}")
                     return False
 
             log.info("[%s] pick_and_place '%s' xong", self.station, dish)
@@ -304,7 +305,19 @@ class FR3Robot:
             return False
         rc = self.robot.MoveJ(j, tool=0, user=0, vel=vel, ovl=ovl)
         log.info("[%s] MoveJ -> %s : %s", self.station, name, rc)
+        if rc != 0:
+            self._log_error_state(f"MoveJ '{name}' rc={rc}")
         return rc == 0
+
+    def _log_error_state(self, context: str) -> None:
+        """Đọc mã lỗi controller NGAY SAU một lệnh fail — rc (vd 14) chỉ là 'từ chối'
+        chung chung, lý do thật nằm trong GetRobotErrorCode tại đúng khoảnh khắc đó
+        (15/08: rc=14 buổi sáng không truy được vì không ai đọc, restart xả mất)."""
+        try:
+            _, codes = self.robot.GetRobotErrorCode()
+            log.error("[%s] ⚠ %s — GetRobotErrorCode=%s (main, sub)", self.station, context, codes)
+        except Exception as e:  # noqa: BLE001
+            log.error("[%s] ⚠ %s — đọc GetRobotErrorCode cũng lỗi: %s", self.station, context, e)
 
     def run_pick_place(self, lane: str = "LANE", place: str = "TRAY",
                        home: str = "HOME", vel: float = 15.0, ovl: float = 30.0) -> bool:
@@ -333,10 +346,10 @@ class FR3Robot:
             return
         rc_reset = self.robot.ResetAllError()      # xóa lỗi reset-được (sau khi nhả E-stop)
         _, codes = self.robot.GetRobotErrorCode()  # [main, sub] để soi nếu vẫn kẹt
-        self.robot.Mode(0); time.sleep(0.3)        # auto mode để MoveJ/MoveL
+        rc_mode = self.robot.Mode(0); time.sleep(0.3)  # auto mode để MoveJ/MoveL — rc phải được log (15/08: fail im lặng thì không ai hay)
         rc_en = self.robot.RobotEnable(1); time.sleep(0.8)
-        log.info("[%s] wake: ResetAllError=%s errorCode=%s RobotEnable=%s",
-                 self.station, rc_reset, codes, rc_en)
+        log.info("[%s] wake: ResetAllError=%s errorCode=%s Mode(0)=%s RobotEnable=%s",
+                 self.station, rc_reset, codes, rc_mode, rc_en)
 
     def run_sequence(self, names: list[str], vel: float = 15.0, ovl: float = 30.0) -> bool:
         """Chạy MoveJ lần lượt qua danh sách teaching point (tên tuỳ ý).

@@ -179,23 +179,39 @@ async def scan_tray(station: str | None = None, wait: float | None = None):
 class VerifyBody(BaseModel):
     expected: str                 # mã món BE gửi khi Unity pull job
     station: str | None = None
+    wait: float | None = None     # >0: chờ mã xuất hiện tới ngần này giây (demo không arm —
+                                  #     NGƯỜI đặt tô cần thời gian; thấy mã là trả NGAY, không chờ đủ)
 
 
 @app.post("/verify")
 async def verify(body: VerifyBody):
     """Unity MƯỢN webcam Edge kiểm mã món `expected` có XUẤT HIỆN trên khay không.
+    wait bỏ trống/0 = chụp MỘT phát (luồng arm thật — tô đã nằm sẵn trên khay).
+    wait > 0 = chụp lặp tới khi thấy mã hoặc hết giờ (demo không arm: người đặt tô tay).
     Trả ok + danh sách mã thấy được (Unity/BE quyết định xử lý tiếp)."""
     from app.vision.qr_scanner import snapshot, dishes_of
     st = body.station or settings.DEMO_STATION
-    snap = await asyncio.to_thread(snapshot, st)
-    seen = list(dishes_of(snap).keys())
+
     # So khớp KHÔNG phân biệt hoa/thường + chuẩn hoá Unicode (NFC) — giống check_tray dùng .upper().
     # Chén in mã "Cơm Trắng" nhưng tên món trong đơn là "Cơm trắng" -> vẫn phải khớp.
     def _norm(s: str) -> str:
         return unicodedata.normalize("NFC", s or "").strip().casefold()
+
     exp = _norm(body.expected)
-    ok = any(_norm(s) == exp for s in seen)
-    return {"station": st, "expected": body.expected, "ok": ok, "seen": seen}
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    deadline = t0 + max(0.0, float(body.wait or 0.0))
+    seen_all: set[str] = set()
+    while True:
+        snap = await asyncio.to_thread(snapshot, st)
+        seen = list(dishes_of(snap).keys())
+        seen_all.update(seen)
+        ok = any(_norm(s) == exp for s in seen)
+        now = loop.time()
+        if ok or now >= deadline:
+            return {"station": st, "expected": body.expected, "ok": ok, "seen": seen,
+                    "seenDuringWait": sorted(seen_all), "waited": round(now - t0, 1)}
+        await asyncio.sleep(0.4)   # nhường event loop giữa 2 cú chụp (mỗi cú đã tốn ~1-4s decode)
 
 
 @app.get("/camera/stream")
